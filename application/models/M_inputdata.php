@@ -6,6 +6,55 @@ class M_inputdata extends CI_Model{
 		$this->db = $this->load->database('default', true);
 	}
 
+	/**
+	 * Teruskan bacaan yang baru masuk ke SIHKA (uid = id_logger). Dipanggil dari tiga jalur insert
+	 * data logger di bawah (AWR/ARR, AFMR, AWLR); sinkron/FTP (insert_ftp) sengaja tidak ikut.
+	 * Dijalankan di shutdown: logger sudah dapat balasan, dan gagal kirim tidak mengganggu penyimpanan.
+	 * Gagal kirim hanya dicatat di log, tidak diulang.
+	 */
+	private function _teruskan_sihka($data)
+	{
+		$this->load->library('sihka');
+		if (!isset($data['code_logger']) || !in_array((string) $data['code_logger'], Sihka::$logger, true)) {
+			return;
+		}
+		$db = $this->db;
+		register_shutdown_function(function () use ($db, $data) {
+			ignore_user_abort(true);
+			if (function_exists('fastcgi_finish_request')) {
+				fastcgi_finish_request();
+			}
+			try {
+				$id = (string) $data['code_logger'];
+				$logger = $db->select('t_logger.id_logger, t_lokasi.nama_lokasi')
+					->from('t_logger')
+					->join('t_lokasi', 't_lokasi.idlokasi = t_logger.lokasi_logger')
+					->where('t_logger.id_logger', $id)
+					->get()->row_array();
+				if (!$logger) {
+					return;
+				}
+				$params = $db->where('logger_id', $id)->get('parameter_sensor')->result_array();
+				$payload = Sihka::payload($logger, $params, $data);
+				if (!$payload['sensor']) {
+					return;
+				}
+				$host = Sihka::host();
+				$key = Sihka::ambil_key($host);
+				if ($key === null) {
+					log_message('error', "SIHKA $id: gagal ambil key dari $host");
+					return;
+				}
+				list($kode, $body) = Sihka::kirim($host, $key, $payload);
+				if ($kode < 200 || $kode >= 300) {
+					log_message('error', "SIHKA $id {$data['waktu']}: HTTP $kode $body");
+				}
+			} catch (Throwable $e) {
+				log_message('error', 'SIHKA ' . $e->getMessage());
+			}
+		});
+	}
+
 	function cek_sinkron($data)
 	{
 		$this->db->insert('cek_sinkron',$data);
@@ -33,6 +82,7 @@ class M_inputdata extends CI_Model{
 	function add_awr($data,$tabel)
 	{
 		$this->db->insert($tabel,$data);
+		$this->_teruskan_sihka($data);
 		return;
 	}
 	function update_tempawr($idlogger,$data,$tabel)
@@ -48,6 +98,7 @@ class M_inputdata extends CI_Model{
 	function add_afmr($data,$tabel)
 	{
 		$this->db->insert($tabel,$data);
+		$this->_teruskan_sihka($data);
 		return;
 	}
 	function update_tempafmr($idlogger,$data)
@@ -68,6 +119,7 @@ class M_inputdata extends CI_Model{
 	function add_awlr2($data,$tabel)
 	{
 		$this->db->insert($tabel,$data);
+		$this->_teruskan_sihka($data);
 		return;
 	}
 	function update_tempawlr($idlogger,$data)
