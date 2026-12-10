@@ -9,51 +9,71 @@ class M_inputdata extends CI_Model{
 	/**
 	 * Teruskan bacaan yang baru masuk ke SIHKA (uid = id_logger). Dipanggil dari tiga jalur insert
 	 * data logger di bawah (AWR/ARR, AFMR, AWLR); sinkron/FTP (insert_ftp) sengaja tidak ikut.
-	 * Dijalankan di shutdown: logger sudah dapat balasan, dan gagal kirim tidak mengganggu penyimpanan.
-	 * Gagal kirim dicatat lewat error_log() (log_threshold CI = 0, jadi log_message tidak menulis apa-apa)
+	 *
+	 * Logger didahulukan, forwarder tidak boleh mengganggu penyimpanan data:
+	 *  - semua kode di sini dibungkus try/catch: apa pun yang salah tidak sampai ke jalur simpan data;
+	 *  - pengiriman jalan di shutdown, sesudah logger dapat balasan (FPM), dengan timeout pendek;
+	 *  - pemutus sirkuit: SIHKA gagal atau lambat -> forward dilewati JEDA_DETIK (bacaan itu tidak
+	 *    dikirim ulang), supaya worker FPM yang terbatas tidak habis tertahan menunggu SIHKA.
+	 * Kegagalan dicatat lewat error_log() (log_threshold CI = 0, jadi log_message tidak menulis apa-apa)
 	 * dengan awalan "SIHKA", tidak diulang.
 	 */
 	private function _teruskan_sihka($data)
 	{
-		$this->load->library('sihka');
-		if (!isset($data['code_logger']) || !in_array((string) $data['code_logger'], Sihka::$logger, true)) {
-			return;
+		try {
+			$this->load->library('sihka');
+			if (!isset($data['code_logger']) || !in_array((string) $data['code_logger'], Sihka::$logger, true)) {
+				return;
+			}
+			$jeda = APPPATH . 'cache/sihka_jeda';
+			if (Sihka::sedang_jeda($jeda)) {
+				return;
+			}
+			$db = $this->db;
+			register_shutdown_function(function () use ($db, $data, $jeda) {
+				ignore_user_abort(true);
+				if (function_exists('fastcgi_finish_request')) {
+					fastcgi_finish_request();
+				}
+				try {
+					$id = (string) $data['code_logger'];
+					$logger = $db->select('t_logger.id_logger, t_lokasi.nama_lokasi')
+						->from('t_logger')
+						->join('t_lokasi', 't_lokasi.idlokasi = t_logger.lokasi_logger')
+						->where('t_logger.id_logger', $id)
+						->get()->row_array();
+					if (!$logger) {
+						return;
+					}
+					$params = $db->where('logger_id', $id)->get('parameter_sensor')->result_array();
+					$payload = Sihka::payload($logger, $params, $data);
+					if (!$payload['sensor']) {
+						return;
+					}
+					$host = Sihka::host();
+					$mulai = microtime(true);
+					$key = Sihka::ambil_key($host);
+					if ($key === null) {
+						Sihka::mulai_jeda($jeda);
+						error_log("SIHKA $id: gagal ambil key dari $host, jeda " . Sihka::JEDA_DETIK . ' dtk');
+						return;
+					}
+					list($kode, $body) = Sihka::kirim($host, $key, $payload);
+					$lama = microtime(true) - $mulai;
+					if ($kode < 200 || $kode >= 300) {
+						Sihka::mulai_jeda($jeda);
+						error_log("SIHKA $id {$data['waktu']}: HTTP $kode $body, jeda " . Sihka::JEDA_DETIK . ' dtk');
+					} elseif ($lama > Sihka::LAMBAT_DETIK) {
+						Sihka::mulai_jeda($jeda);
+						error_log(sprintf('SIHKA %s: lambat %.1f dtk, jeda %d dtk', $id, $lama, Sihka::JEDA_DETIK));
+					}
+				} catch (Throwable $e) {
+					error_log('SIHKA ' . $e->getMessage());
+				}
+			});
+		} catch (Throwable $e) {
+			error_log('SIHKA ' . $e->getMessage());
 		}
-		$db = $this->db;
-		register_shutdown_function(function () use ($db, $data) {
-			ignore_user_abort(true);
-			if (function_exists('fastcgi_finish_request')) {
-				fastcgi_finish_request();
-			}
-			try {
-				$id = (string) $data['code_logger'];
-				$logger = $db->select('t_logger.id_logger, t_lokasi.nama_lokasi')
-					->from('t_logger')
-					->join('t_lokasi', 't_lokasi.idlokasi = t_logger.lokasi_logger')
-					->where('t_logger.id_logger', $id)
-					->get()->row_array();
-				if (!$logger) {
-					return;
-				}
-				$params = $db->where('logger_id', $id)->get('parameter_sensor')->result_array();
-				$payload = Sihka::payload($logger, $params, $data);
-				if (!$payload['sensor']) {
-					return;
-				}
-				$host = Sihka::host();
-				$key = Sihka::ambil_key($host);
-				if ($key === null) {
-					error_log("SIHKA $id: gagal ambil key dari $host");
-					return;
-				}
-				list($kode, $body) = Sihka::kirim($host, $key, $payload);
-				if ($kode < 200 || $kode >= 300) {
-					error_log("SIHKA $id {$data['waktu']}: HTTP $kode $body");
-				}
-			} catch (Throwable $e) {
-				error_log('SIHKA ' . $e->getMessage());
-			}
-		});
 	}
 
 	function cek_sinkron($data)

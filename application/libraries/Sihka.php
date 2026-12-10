@@ -27,6 +27,28 @@ class Sihka
         '10121', '10122', '10151', '10152', '10211', '10223', '10250', '10249',
     ];
 
+    /** Setelah SIHKA gagal atau lambat, forward dilewati selama ini (detik). */
+    const JEDA_DETIK = 30;
+
+    /** Forward (ambil key + kirim) yang lebih lama dari ini dianggap SIHKA lambat dan memicu jeda (detik). */
+    const LAMBAT_DETIK = 2.0;
+
+    /**
+     * Pemutus sirkuit berbasis berkas: mtime $berkas = kapan jeda dimulai. Berkas dipakai bersama semua
+     * worker FPM. Kalau berkas tidak bisa ditulis, pemutus tidak aktif (forward jalan terus, tetap ber-timeout).
+     */
+    public static function sedang_jeda($berkas, $sekarang = null)
+    {
+        clearstatcache(true, $berkas);
+        $t = @filemtime($berkas);
+        return $t !== false && (($sekarang === null ? time() : $sekarang) - $t) < self::JEDA_DETIK;
+    }
+
+    public static function mulai_jeda($berkas)
+    {
+        @touch($berkas);
+    }
+
     public static function host()
     {
         $h = getenv('SIHKA_HOST');
@@ -95,8 +117,8 @@ class Sihka
         $ch = curl_init($url);
         curl_setopt_array($ch, [
             CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_TIMEOUT => 10,
-            CURLOPT_CONNECTTIMEOUT => 5,
+            CURLOPT_TIMEOUT => 3,
+            CURLOPT_CONNECTTIMEOUT => 2,
         ]);
         if ($metode === 'POST') {
             curl_setopt($ch, CURLOPT_POST, true);

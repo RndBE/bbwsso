@@ -61,4 +61,15 @@ try {
 assert(count(Sihka::$logger) === 38, '38 logger');
 assert(count(array_unique(Sihka::$logger)) === 38, 'tanpa duplikat');
 
+// Pemutus sirkuit: tanpa berkas = tidak jeda; sesudah mulai_jeda = jeda; lewat JEDA_DETIK = jalan lagi
+$jeda = sys_get_temp_dir() . '/sihka_jeda_test_' . getmypid();
+@unlink($jeda);
+assert(Sihka::sedang_jeda($jeda) === false, 'tanpa berkas jeda: forward jalan');
+Sihka::mulai_jeda($jeda);
+assert(Sihka::sedang_jeda($jeda) === true, 'sesudah gagal/lambat: forward dilewati');
+assert(Sihka::sedang_jeda($jeda, time() + Sihka::JEDA_DETIK - 1) === true, 'masih jeda tepat sebelum batas');
+assert(Sihka::sedang_jeda($jeda, time() + Sihka::JEDA_DETIK + 1) === false, 'lewat batas: forward jalan lagi');
+@unlink($jeda);
+assert(Sihka::sedang_jeda('/tidak/ada/dir/sihka_jeda') === false, 'berkas tak bisa dibaca = pemutus nonaktif, bukan error');
+
 echo "OK\n";
