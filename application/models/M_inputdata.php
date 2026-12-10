@@ -10,7 +10,8 @@ class M_inputdata extends CI_Model{
 	 * Teruskan bacaan yang baru masuk ke SIHKA (uid = id_logger). Dipanggil dari tiga jalur insert
 	 * data logger di bawah (AWR/ARR, AFMR, AWLR); sinkron/FTP (insert_ftp) sengaja tidak ikut.
 	 * Dijalankan di shutdown: logger sudah dapat balasan, dan gagal kirim tidak mengganggu penyimpanan.
-	 * Gagal kirim hanya dicatat di log, tidak diulang.
+	 * Gagal kirim dicatat lewat error_log() (log_threshold CI = 0, jadi log_message tidak menulis apa-apa)
+	 * dengan awalan "SIHKA", tidak diulang.
 	 */
 	private function _teruskan_sihka($data)
 	{
@@ -42,15 +43,15 @@ class M_inputdata extends CI_Model{
 				$host = Sihka::host();
 				$key = Sihka::ambil_key($host);
 				if ($key === null) {
-					log_message('error', "SIHKA $id: gagal ambil key dari $host");
+					error_log("SIHKA $id: gagal ambil key dari $host");
 					return;
 				}
 				list($kode, $body) = Sihka::kirim($host, $key, $payload);
 				if ($kode < 200 || $kode >= 300) {
-					log_message('error', "SIHKA $id {$data['waktu']}: HTTP $kode $body");
+					error_log("SIHKA $id {$data['waktu']}: HTTP $kode $body");
 				}
 			} catch (Throwable $e) {
-				log_message('error', 'SIHKA ' . $e->getMessage());
+				error_log('SIHKA ' . $e->getMessage());
 			}
 		});
 	}
